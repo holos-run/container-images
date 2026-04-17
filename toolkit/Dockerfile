@@ -1,9 +1,10 @@
-FROM public.ecr.aws/docker/library/docker:cli AS docker
+FROM docker.io/library/docker:cli AS docker
 FROM public.ecr.aws/aws-cli/aws-cli AS aws-cli
 FROM registry.k8s.io/kubectl:v1.31.0 AS kubectl
-FROM public.ecr.aws/docker/library/debian:bullseye AS final
+FROM docker.io/library/debian:bookworm AS final
 
 # Install tools
+# openssh-client provides ssh-keygen for generating ed25519 deploy keys
 RUN apt-get -qq -y update && \
     apt-get -qq -y install \
       openssh-client \
