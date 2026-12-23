@@ -1,0 +1,111 @@
+# Builds ghcr.io/holos-run/actions-runner each day on the newest release of
+# actions/runner, with current Ubuntu packages and the newest patches of Go and
+# Node.js, so the tools on self-hosted runners get their security updates.
+# actions-runner/readme.md describes the image.
+#
+# A pull request builds and checks the image, and pushes nothing.
+name: Actions Runner
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: "17 5 * * *" # Before the runner hosts update, at night in the US
+  push:
+    branches: [main]
+    paths: [actions-runner/**, .github/workflows/actions-runner.yaml]
+  pull_request:
+    paths: [actions-runner/**, .github/workflows/actions-runner.yaml]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/holos-run/actions-runner
+
+jobs:
+  build:
+    # A hosted runner, never a self-hosted one: this repository is public.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # Push the image
+      actions: write # Keep the schedule on
+    steps:
+      # GitHub turns off the schedules of a public repository after 60 days
+      # with no activity, and says little about it. Turning the workflow on
+      # again each day is meant to restart that count.
+      - name: Keep the schedule on
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/actions-runner.yaml/enable"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the newest releases
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(gh api repos/actions/runner/releases/latest --jq '.tag_name | ltrimstr("v")')"
+          [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          base="ghcr.io/actions/actions-runner:${version}"
+          digest="$(docker buildx imagetools inspect "${base}" --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "base=${base}@${digest}" >> "${GITHUB_OUTPUT}"
+          actions-runner/tools | tee actions-runner/tools.txt
+
+      - name: Build
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: docker build --no-cache --build-arg "BASE=${BASE}" -t built actions-runner
+
+      - name: Check
+        run: actions-runner/check built
+
+      # The label "contents" is a hash of what the image holds. When it is the
+      # published image's too, nothing changed and nothing is pushed, so the
+      # runner hosts do not pull the same tools again each night.
+      - name: Push when the contents changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.base.outputs.base }}
+          VERSION: ${{ steps.base.outputs.version }}
+        run: |
+          docker run --rm --entrypoint dpkg-query built -W > packages.txt
+          contents="$( { echo "${BASE}"; cat packages.txt actions-runner/tools.txt actions-runner/Dockerfile; } | sha256sum | cut -d' ' -f1)"
+          published="$(docker buildx imagetools inspect "${IMAGE}:latest" --format '{{json .Image}}' 2>/dev/null \
+            | jq -r '.config.Labels["run.holos.contents"] // empty' || true)"
+          {
+            echo "Runner ${VERSION}, $(wc -l < packages.txt) packages, contents \`${contents}\`"
+            echo '```'; cut -d' ' -f1,2 actions-runner/tools.txt; echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${contents}" = "${published}" ]; then
+            echo "Nothing changed: ${IMAGE}:latest holds the same." | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ] || [ "${GITHUB_REF}" != refs/heads/main ]; then
+            echo "Not on main: nothing is pushed." | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          tag="${VERSION}-$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          docker build -t "${IMAGE}:${tag}" -t "${IMAGE}:latest" \
+            --label "run.holos.contents=${contents}" \
+            --label "run.holos.runner-version=${VERSION}" \
+            --label "org.opencontainers.image.version=${tag}" \
+            --label "org.opencontainers.image.created=$(date -u +%FT%TZ)" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            - <<<"FROM built"
+          docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${GH_TOKEN}"
+          docker push "${IMAGE}:${tag}"
+          docker push "${IMAGE}:latest"
+          echo "Pushed \`${IMAGE}:${tag}\`" >> "${GITHUB_STEP_SUMMARY}"
