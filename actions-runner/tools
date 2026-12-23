@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#
+# Prints the Go and Node.js releases the image holds, one on each line: the
+# tool, its version, its linux/amd64 archive and the archive's sha256 as
+# go.dev and nodejs.org publish it.
+#
+#   ./tools > tools.txt
+#
+# It takes the newest patch of each Go line that Go still supports and of each
+# Node.js line in NODE_LINES, so a rebuild picks up their security releases.
+# KEEP_GO names exact older releases that a go.mod still asks for. Remove one
+# when no repository names it.
+set -euo pipefail
+
+KEEP_GO="${KEEP_GO-1.27.1}"
+NODE_LINES="${NODE_LINES-22 24}"
+
+die() { echo "tools: $*" >&2; exit 1; }
+line() {
+  [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a version of $1: $2"
+  [[ "$4" =~ ^[0-9a-f]{64}$ ]] || die "no sha256 for $1 $2"
+  echo "$1 $2 $3 $4"
+}
+
+releases="$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all')"
+# The default list holds only the newest patch of each supported line.
+supported="$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json' | jq -r '.[].version | ltrimstr("go")')"
+[ -n "${supported}" ] || die "go.dev lists no supported release"
+for v in $(printf '%s\n' ${supported} ${KEEP_GO} | sort -uV); do
+  sum="$(jq -r --arg f "go${v}.linux-amd64.tar.gz" '.[].files[] | select(.filename == $f) | .sha256' <<<"${releases}")"
+  line go "${v}" "https://go.dev/dl/go${v}.linux-amd64.tar.gz" "${sum}"
+done
+
+for major in ${NODE_LINES}; do
+  dist="https://nodejs.org/dist/latest-v${major}.x"
+  read -r sum file < <(curl -fsSL --retry 3 "${dist}/SHASUMS256.txt" | grep -E ' node-v[0-9.]+-linux-x64\.tar\.xz$') \
+    || die "nodejs.org lists no release of ${major}.x"
+  v="${file#node-v}"; v="${v%-linux-x64.tar.xz}"
+  line node "${v}" "https://nodejs.org/dist/v${v}/${file}" "${sum}"
+done

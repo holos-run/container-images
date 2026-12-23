@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#
+# Checks a built image: ./check IMAGE. The workflow runs it before it pushes.
+set -euo pipefail
+
+image="${1:?usage: check IMAGE}"
+here="$(cd "$(dirname "$0")" && pwd)"
+
+[ "$(docker image inspect --format '{{.Config.User}}' "${image}")" = runner ] \
+  || { echo "check: the image does not run as runner" >&2; exit 1; }
+# A runner host stops the container with a signal, which hangs without this.
+docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${image}" \
+  | grep -x 'RUNNER_MANUALLY_TRAP_SIG=1' \
+  || { echo "check: the image does not set RUNNER_MANUALLY_TRAP_SIG=1" >&2; exit 1; }
+
+docker run --rm -i --entrypoint bash -v "${here}/tools.txt:/tools.txt:ro" "${image}" -euo pipefail <<'IN'
+/home/runner/bin/Runner.Listener --version
+make --version | head -n 1
+openssl version
+command -v pg_ctlcluster
+while read -r tool version _; do
+  dir="/opt/toolcache/${tool}/${version}"
+  [ -e "${dir}/x64.complete" ]
+  case "${tool}" in
+    go) "${dir}/x64/bin/go" version | grep -F "go${version} " ;;
+    node) [ "$("${dir}/x64/bin/node" --version)" = "v${version}" ]; echo "node ${version}" ;;
+    *) echo "check: unknown tool ${tool}" >&2; exit 1 ;;
+  esac
+done < /tools.txt
+# cgo needs gcc, the libc headers and Go together.
+cd "$(mktemp -d)"
+printf 'package main\n\n// #include <stdlib.h>\nimport "C"\n\nfunc main() { println("cgo", C.abs(-1)) }\n' > main.go
+go="$(printf '%s\n' /opt/toolcache/go/*/x64/bin/go | sort -V | tail -n 1)"
+CGO_ENABLED=1 "${go}" run main.go
+IN
