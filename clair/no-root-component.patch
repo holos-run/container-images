@@ -1,0 +1,24 @@
+From https://github.com/quay/claircore/pull/2158: a CycloneDX document that lists
+components and no metadata.component failed the layer, and so the whole image.
+
+--- a/java/bom/bom.go
++++ b/java/bom/bom.go
+@@ -111,7 +111,7 @@
+ 		return nil, ErrNoComponents
+ 	}
+ 	if doc.Metadata == nil || doc.Metadata.Component == nil {
+-		return nil, formatError("no root component")
++		return func(func(Package, error) bool) {}, nil
+ 	}
+ 	root := doc.Metadata.Component
+ 	if doc.Dependencies == nil || len(*doc.Dependencies) == 0 {
+--- a/java/bom/bom_test.go
++++ b/java/bom/bom_test.go
+@@ -54,7 +54,6 @@
+ 		{"NoComponentsNoRoot", "testdata/no-components/no-root.cdx.json", ErrNoComponents},
+ 		{"MissingDependencies", "testdata/no-dependencies/missing.cdx.json", ErrNoDependencies},
+ 		{"EmptyDependencies", "testdata/no-dependencies/empty.cdx.json", ErrNoDependencies},
+-		{"NoRoot", "testdata/no-root.cdx.json", ErrBadFormat},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			f, err := os.Open(tc.path)

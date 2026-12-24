@@ -1,0 +1,57 @@
+# Builds ghcr.io/holos-run/clair, upstream's build of Clair with one fix
+# (clair/readme.md).
+#
+# A pull request builds and checks the image, and pushes nothing.
+name: Clair
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: [clair/**, .github/workflows/clair.yaml]
+  pull_request:
+    paths: [clair/**, .github/workflows/clair.yaml]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/holos-run/clair
+
+jobs:
+  build:
+    # A hosted runner, never a self-hosted one: this repository is public.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # Push the image
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          docker build -t built clair \
+            --label "org.opencontainers.image.created=$(date -u +%FT%TZ)" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+
+      - name: Check
+        run: clair/check built
+
+      - name: Push
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${GH_TOKEN}"
+          docker tag built "${IMAGE}:${tag}"
+          docker push "${IMAGE}:${tag}"
+          echo "Pushed \`$(docker inspect "${IMAGE}:${tag}" --format '{{index .RepoDigests 0}}')\` as \`${tag}\`" >> "${GITHUB_STEP_SUMMARY}"
