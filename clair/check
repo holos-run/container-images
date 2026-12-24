@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# check scans an image that holds a CycloneDX document with no root component, with
+# the image of Clair that it is given. Upstream's build cannot scan it.
+set -euo pipefail
+image="${1:?usage: check <image>}"
+scanned="ghcr.io/holos-run/onyx-backend@sha256:41017c5d96fba0a5ac6c6a04a1b94c08834409f9cec061c4ba79df0e2c763c91"
+
+name="clair-check-$$"
+config="$(mktemp -d)"
+cleanup() {
+  docker rm -f "${name}" "${name}-db" >/dev/null 2>&1 || true
+  docker network rm "${name}" >/dev/null 2>&1 || true
+  rm -r "${config:?}"
+}
+trap cleanup EXIT
+
+db="host=${name}-db user=postgres dbname=postgres password=check sslmode=disable"
+cat >"${config}/config.yaml" <<YAML
+http_listen_addr: ":6060"
+introspection_addr: ":8089"
+log_level: error
+indexer: {connstring: "${db}", migrations: true}
+matcher: {connstring: "${db}", migrations: true, indexer_addr: "localhost:6060", disable_updaters: true}
+notifier: {connstring: "${db}", migrations: true, indexer_addr: "localhost:6060", matcher_addr: "localhost:6060"}
+YAML
+chmod 755 "${config}"
+
+docker network create "${name}" >/dev/null
+docker run -d --name "${name}-db" --network "${name}" -e POSTGRES_PASSWORD=check postgres:18 >/dev/null
+# The server starts twice, the first time on its socket alone.
+for _ in $(seq 60); do
+  docker exec "${name}-db" pg_isready -q -h "${name}-db" -U postgres && break
+  sleep 1
+done
+docker run -d --name "${name}" --network "${name}" -v "${config}:/config:ro" "${image}" >/dev/null
+docker exec "${name}" clairctl --version
+for _ in $(seq 60); do
+  docker exec "${name}" curl -sf http://localhost:8089/readyz >/dev/null && break
+  sleep 1
+done
+
+docker exec "${name}" clairctl manifest "${scanned}" >"${config}/manifest.json"
+docker exec -i "${name}" curl -s --data-binary @- http://localhost:6060/indexer/api/v1/index_report \
+  <"${config}/manifest.json" >"${config}/report.json"
+jq -e '.success and ([.packages[].name] | index("pip") and index("libc6"))' "${config}/report.json" >/dev/null || {
+  docker logs --tail 5 "${name}" >&2
+  echo "check: Clair cannot scan ${scanned}: $(head -c 500 "${config}/report.json")" >&2
+  exit 1
+}
+echo "check: Clair scans ${scanned}"
