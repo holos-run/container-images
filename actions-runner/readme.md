@@ -2,9 +2,9 @@
 
 `ghcr.io/holos-run/actions-runner` is GitHub's
 [actions-runner](https://github.com/actions/runner) image for self-hosted
-runners, with the tools that `ubuntu-latest` ships and it lacks: gcc,
-libc6-dev, make, openssl, PostgreSQL, eatmydata, Go and Node.js. It is for
-linux/amd64 only.
+runners, with the tools that `ubuntu-latest` ships and it lacks:
+build-essential (gcc, g++, libc6-dev, make and dpkg-dev), openssl, PostgreSQL,
+eatmydata, Go and Node.js. It is for linux/amd64 only.
 
 The [Actions Runner](../.github/workflows/actions-runner.yaml) workflow builds
 it each day, so it holds the security updates of:

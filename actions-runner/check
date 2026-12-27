@@ -15,7 +15,9 @@ docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${ima
 
 docker run --rm -i --entrypoint bash -v "${here}/tools.txt:/tools.txt:ro" "${image}" -euo pipefail <<'IN'
 /home/runner/bin/Runner.Listener --version
+dpkg-query -W build-essential
 make --version | head -n 1
+g++ --version | head -n 1
 openssl version
 command -v pg_ctlcluster
 while read -r tool version _; do

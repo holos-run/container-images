@@ -12,7 +12,7 @@ RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends eatmydata \
  && DEBIAN_FRONTEND=noninteractive eatmydata apt-get upgrade -y -qq \
  && DEBIAN_FRONTEND=noninteractive eatmydata apt-get install -y -qq \
-      gcc libc6-dev make openssl gzip xz-utils postgresql \
+      build-essential openssl gzip xz-utils postgresql \
  && rm -rf /var/lib/apt/lists/*
 
 # Go and Node.js in the layout of the runner's tool cache, which each job starts
